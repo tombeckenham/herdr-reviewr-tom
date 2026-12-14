@@ -110,20 +110,11 @@ fn fetch_inner(
     target: &crate::git::RepoTarget,
     cancelled: &AtomicBool,
 ) -> Result<PrView, SrcError> {
-    // A fork pull request's head is `refs/pull/N/head`, which no head-name list finds: read the pin.
-    let pinned = match input.local.pin_on(crate::git::Forge::Source) {
-        Some(pin) => read_pull(repo, &pin.repo, pin.number, cancelled)?
-            .map(|pull| (pin.number, pull, &pin.repo)),
-        None => None,
+    let Some((picked, project)) = associate(repo, input, target, cancelled)? else {
+        return Ok(PrView::NoPr);
     };
-    let (number, listed, project) = if let Some(pinned) = pinned {
-        pinned
-    } else {
-        let Some((picked, project)) = associate(repo, input, target, cancelled)? else {
-            return Ok(PrView::NoPr);
-        };
-        (picked.number, picked.raw.unwrap_or(Value::Null), project)
-    };
+    let number = picked.number;
+    let listed = picked.raw.unwrap_or(Value::Null);
     let host = project.host();
     // The pull route compares the whole diff. The list, one issue page, and the stored head do not.
     let read_checks = |sha: &str| {
@@ -184,21 +175,6 @@ fn repo_path(project: &crate::git::RepoTarget) -> String {
     )
 }
 
-/// One pull request, standing in for its list row. `None` when a stale pin names none.
-fn read_pull(
-    repo: &Path,
-    project: &crate::git::RepoTarget,
-    number: u64,
-    cancelled: &AtomicBool,
-) -> Result<Option<Value>, SrcError> {
-    let endpoint = format!("{}/pulls/{number}", repo_path(project));
-    match src_api(repo, project.host(), &endpoint, cancelled) {
-        Ok(pull) => Ok(Some(pull)),
-        Err(SrcError::Unavailable(_)) => Ok(None),
-        Err(error) => Err(error),
-    }
-}
-
 /// The issue page: body, url, and the first timeline page. A hidden issue leaves the list row to stand.
 fn read_issue(
     repo: &Path,
@@ -249,11 +225,19 @@ fn associate<'a>(
     target: &'a crate::git::RepoTarget,
     cancelled: &AtomicBool,
 ) -> Result<Option<(AssocPr, &'a crate::git::RepoTarget)>, SrcError> {
+    let head = input.local.head_oid.as_deref();
+    // The pull ref's number is GitHub's, not Source's: the pull request is the one with that head.
+    if let Some(pin) = input.local.pin_on(crate::git::Forge::Source) {
+        let name = format!("refs/pull/{}/head", pin.number);
+        let heads = [crate::git::Head { repo: pin.repo.clone(), name: name.clone() }];
+        if let Some(pr) = pick_project(repo, &pin.repo, &[name], &heads, head, cancelled)? {
+            return Ok(Some((pr, &pin.repo)));
+        }
+    }
     let names = input.local.head_names();
     if names.is_empty() {
         return Ok(None);
     }
-    let head = input.local.head_oid.as_deref();
     let fork = crate::forge::fork_repository(input.origin_repository.as_ref(), target);
     let mut projects = vec![target];
     if let Some(fork) = fork {
@@ -483,10 +467,8 @@ fn build_snapshot(
         head_is_fork: owner.is_some() || !same_repo,
         head_oid: gate["headSha"].as_str().unwrap_or_default().to_string(),
         base_ref: gate["base"].as_str().unwrap_or_default().to_string(),
-        // The list row says `conflicts`; a pinned read is the pull itself, which says `mergeable`.
-        merge: if listed["buckets"]["conflicts"].as_bool() == Some(true)
-            || (listed["state"] == "open" && listed["mergeable"].as_bool() == Some(false))
-        {
+        // `conflicts` is true only when the stored compare says the head does not merge.
+        merge: if listed["buckets"]["conflicts"].as_bool() == Some(true) {
             Merge::Conflicting
         } else {
             Merge::Clean
