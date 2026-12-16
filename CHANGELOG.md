@@ -9,6 +9,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Added
 - **The PR tab reads TanStack Source** through `src`: state, checks, description, reviews, and line comments. A self-hosted host is `source_host`. Finished pull requests sort by when they opened, because the list has no close time. The tab paints from the list and the stored head, without the pull request diff. A branch that tracks `refs/pull/N/head` finds the pull request with that head, whose Source number can differ from `N`. Checks load alongside the rest when the branch sits on the pull request's head. A long conversation keeps its oldest page and says the list is truncated.
 
+## [0.52.2] — 2026-11-15
+
+### Fixed
+- **A markdown file's front matter reads as YAML** in both the rendered and the source view, not as a rule over a heading.
+- **Code in rendered markdown wraps at spaces**, as the diff does, instead of mid-word.
+
 ## [0.52.1] — 2026-11-08
 
 ### Changed
