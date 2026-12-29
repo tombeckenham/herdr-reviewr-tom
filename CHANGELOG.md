@@ -8,6 +8,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 - **The PR tab reads TanStack Source** through `src`: state, checks, description, reviews, and line comments. A self-hosted host is `source_host`. Finished pull requests sort by when they opened, because the list has no close time. The tab paints from the list and the stored head, without the pull request diff. A branch that tracks `refs/pull/N/head` finds the pull request with that head, whose Source number can differ from `N`. A branch that publishes to GitHub finds the open pull request mirrored from it, by the GitHub branch Source records. Checks load alongside the rest when the branch sits on the pull request's head. A long conversation keeps its oldest page and says the list is truncated.
+- **Ctrl-click opens a PR link on your own machine under `herdr --remote`**: the PR tab's `#number ↗` chip and every http(s) link in rendered markdown paint as terminal hyperlinks (OSC 8), which herdr opens in the browser where its client runs.
 
 ## [0.52.2] — 2026-11-15
 
