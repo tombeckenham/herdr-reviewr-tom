@@ -249,7 +249,38 @@ fn associate<'a>(
             return Ok(Some((pr, project)));
         }
     }
-    Ok(None)
+    Ok(mirrored(repo, target, &input.local.heads, cancelled)?.map(|pr| (pr, target)))
+}
+
+/// The open pull request mirrored from a GitHub branch this one publishes to. No head name finds it.
+fn mirrored(
+    repo: &Path,
+    project: &crate::git::RepoTarget,
+    heads: &[crate::git::Head],
+    cancelled: &AtomicBool,
+) -> Result<Option<AssocPr>, SrcError> {
+    if !heads.iter().any(|head| head.repo.forge() == crate::git::Forge::GitHub) {
+        return Ok(None);
+    }
+    // ponytail: the newest page of open pull requests only; page on, and read closed, if that misses.
+    let endpoint = format!("{}/pulls?state=open", repo_path(project));
+    let page = match src_api(repo, project.host(), &endpoint, cancelled) {
+        Err(SrcError::Unavailable(_)) => return Ok(None),
+        page => page?,
+    };
+    let found = array(&page["items"]).iter().find(|item| labelled(item, project, heads));
+    Ok(found.and_then(|item| assoc_row(item, item["head"].as_str().unwrap_or(""))))
+}
+
+/// Whether the row's GitHub head (`branch`, or `owner:branch` from a fork) is a published head.
+fn labelled(item: &Value, project: &crate::git::RepoTarget, heads: &[crate::git::Head]) -> bool {
+    let Some(label) = item["githubHeadLabel"].as_str() else { return false };
+    let (owner, branch) = label.split_once(':').unwrap_or((project.owner(), label));
+    heads.iter().any(|head| {
+        head.repo.forge() == crate::git::Forge::GitHub
+            && head.name == branch
+            && head.repo.owner().eq_ignore_ascii_case(owner)
+    })
 }
 
 /// This project's open pull request, else its finished one. Closed lists wait until open is empty.
@@ -414,6 +445,11 @@ fn admit(
     if !crate::forge::admits(heads, queried, branch, &head_repo) {
         return None;
     }
+    assoc_row(item, branch)
+}
+
+/// A list row as a lookup candidate.
+fn assoc_row(item: &Value, branch: &str) -> Option<AssocPr> {
     let number = item["number"].as_u64()?;
     let created_at = rfc3339_ms(item["createdAt"].as_u64().unwrap_or(0));
     Some(AssocPr {
@@ -437,7 +473,8 @@ fn build_snapshot(
     timeline_truncated: bool,
 ) -> PrSnapshot {
     let PullRead { listed, issue, gate } = *read;
-    let head = listed["head"].as_str().unwrap_or("");
+    // A mirrored pull request's head is `refs/pull/N/head`; its GitHub label names the branch.
+    let head = listed["githubHeadLabel"].as_str().or(listed["head"].as_str()).unwrap_or("");
     let (owner, branch) = match head.split_once(':') {
         Some((owner, branch)) if !owner.is_empty() && !branch.is_empty() => (Some(owner), branch),
         _ => (None, head),
@@ -668,6 +705,26 @@ mod tests {
             name: "feature".to_string(),
         };
         assert_eq!(admit(&fork, &project(), &[fork_head]).unwrap().number, 8);
+    }
+
+    #[test]
+    fn a_mirrored_row_matches_the_github_branch_it_came_from() {
+        let github = |owner: &str, name: &str| crate::git::Head {
+            repo: crate::git::RepoTarget::with_path(
+                crate::git::Forge::GitHub,
+                "github.com",
+                &[owner, "source"],
+            )
+            .unwrap(),
+            name: name.to_string(),
+        };
+        let own = serde_json::json!({"head": "refs/pull/9/head", "githubHeadLabel": "feature"});
+        let fork = serde_json::json!({"githubHeadLabel": "someone:feature"});
+        assert!(labelled(&own, &project(), &[github("tanstack", "feature")]));
+        assert!(!labelled(&own, &project(), &[github("someone", "feature")]));
+        assert!(labelled(&fork, &project(), &[github("someone", "feature")]));
+        assert!(!labelled(&own, &project(), &[head("feature")]), "a Source head is no GitHub one");
+        assert!(!labelled(&serde_json::json!({"head": "feature"}), &project(), &[head("feature")]));
     }
 
     #[test]
